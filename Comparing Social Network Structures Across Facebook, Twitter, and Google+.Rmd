@@ -1,0 +1,373 @@
+---
+title: "Comparing Social Network Structures Across Facebook, Twitter, and Google+"
+author: "Kyle Mangum"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+---
+
+
+# Introduction
+
+This project takes a look at the structure of social networks across Facebook, Twitter, and Google+, using their ego network data to compare how network size and density are different between the three platforms. An ego network is a network based on an individual (the ego) and the people they are connected to (alters), and it includes the connections among alters as well.
+
+My primary goal is to understand how these networks differ in size and interconnectedness. I also investigate whether larger ego networks have lower density. Comparing these across platforms allows me to explore how social connections are organized within different social media environments.
+
+
+# Data and Methodology
+
+The data used in this project comes from the Stanford Network Analysis Project, which provides publicly available social network datasets. The datasets contain ego networks collected in 2012 taken from Facebook, Twitter, and Google+.
+The Facebook dataset contains 10 ego networks, the Twitter dataset contains 973, and the Google+ dataset contains 132. However, one Google+ file was empty and was excluded, leaving 131 usable networks.
+https://snap.stanford.edu/data/index.html#socnets
+
+The datasets were provided as .edges files, which contain connections within each ego network. The files do not include the ego node or its connections to the alters but according to SNAP, the ego is assumed to be connected to every alter. Thus, I added the ego node to each network and created connections between the ego and every unique alter. I then combined these connections with the existing ones. Any duplicate edges and self-loops were removed to make sure that each connection was only counted once. All three platforms were treated as undirected networks. This allowed for a more consistent comparison of overall network interconnectedness, as Twitter and Google+ were directed, but Facebook was not.
+
+
+```{r setup, message = FALSE, warning = FALSE}
+# Load packages
+library(igraph)
+library(PMCMRplus)
+
+# Find the edge files
+facebook_files <- list.files(
+  "facebook",
+  pattern = "\\.edges$",
+  full.names = TRUE
+)
+
+twitter_files <- list.files(
+  "twitter",
+  pattern = "\\.edges$",
+  full.names = TRUE
+)
+
+gplus_files <- list.files(
+  "gplus",
+  pattern = "\\.edges$",
+  full.names = TRUE
+)
+
+# Remove the empty Google+ files
+gplus_file_sizes <- file.info(gplus_files)$size
+
+gplus_files_valid <- gplus_files[
+  !is.na(gplus_file_sizes) & gplus_file_sizes > 0
+]
+
+# Check the number of networks
+length(facebook_files)
+length(twitter_files)
+length(gplus_files_valid)
+```
+
+
+```{r network-construction}
+# Function to make a complete ego network
+build_ego_network <- function(file) {
+
+  # Read the edge file
+  edges <- read.table(file)
+
+  # Identify the ego
+  ego_id <- sub("\\.edges$", "", basename(file))
+
+  # Identify all unique alters
+  alters <- unique(c(
+    as.character(edges[[1]]),
+    as.character(edges[[2]])
+  ))
+
+  # Connect the ego to every alter
+  ego_edges <- data.frame(
+    from = ego_id,
+    to = alters
+  )
+
+  # Combine ego connections with alter connections
+  all_edges <- rbind(
+    data.frame(
+      from = as.character(edges[[1]]),
+      to = as.character(edges[[2]])
+    ),
+    ego_edges
+  )
+
+  # Create the network
+  network <- graph_from_data_frame(
+    all_edges,
+    directed = FALSE
+  )
+
+  network <- simplify(network)
+
+  return(network)
+}
+```
+
+
+After making the ego networks, I calculated two measurements for each network. Network size was measured by counting the total number of vertices, including the ego. Network density measures how many of the possible connections between network members actually exist. A density closer to 1 means its a more interconnected network, whereas a density closer to 0 means less connections compared to the number possible.
+
+
+```{r network-metrics}
+# Calculations for Facebook
+facebook_metrics <- t(sapply(facebook_files, function(file) {
+  network <- build_ego_network(file)
+  c(
+    Nodes = vcount(network),
+    Density = edge_density(network)
+  )
+}))
+
+# Calculations for Twitter
+twitter_metrics <- t(sapply(twitter_files, function(file) {
+  network <- build_ego_network(file)
+  c(
+    Nodes = vcount(network),
+    Density = edge_density(network)
+  )
+}))
+
+# Calculations for Google+
+gplus_metrics <- t(sapply(gplus_files_valid, function(file) {
+  network <- build_ego_network(file)
+  c(
+    Nodes = vcount(network),
+    Density = edge_density(network)
+  )
+}))
+
+# Store the results
+facebook_node_counts_corrected <- facebook_metrics[, "Nodes"]
+twitter_node_counts_corrected <- twitter_metrics[, "Nodes"]
+gplus_node_counts_corrected <- gplus_metrics[, "Nodes"]
+
+facebook_densities <- facebook_metrics[, "Density"]
+twitter_densities <- twitter_metrics[, "Density"]
+gplus_densities <- gplus_metrics[, "Density"]
+```
+
+
+# Results and Analysis
+
+## Network Size Analysis
+
+Comparing network sizes across the platforms helps identify differences in the average number of connections individuals maintain and how much network sizes vary within each platform.
+
+
+```{r network-size-data}
+# Combine network sizes
+node_counts <- data.frame(
+  Platform = c(
+    rep("Facebook", length(facebook_node_counts_corrected)),
+    rep("Twitter", length(twitter_node_counts_corrected)),
+    rep("Google+", length(gplus_node_counts_corrected))
+  ),
+  Nodes = c(
+    facebook_node_counts_corrected,
+    twitter_node_counts_corrected,
+    gplus_node_counts_corrected
+  )
+)
+
+node_counts$Platform <- as.factor(node_counts$Platform)
+
+# Summarize
+by(node_counts$Nodes, node_counts$Platform, summary)
+```
+
+
+I created a boxplot to compare network sizes across platforms. It shows the median, spread, and potential outliers for each platform.
+
+
+```{r network-size-boxplot}
+boxplot(
+  Nodes ~ Platform,
+  data = node_counts,
+  main = "Ego Network Size by Platform",
+  xlab = "Social Platform",
+  ylab = "Number of Nodes",
+  col = c("blue", "red", "yellow")
+)
+```
+
+
+Google+ has the largest ego networks on average, with about 1,918 nodes per network. Facebook follows with an average of about 410 nodes, while Twitter has the smallest networks, averaging about 133 nodes. However, the boxplot also shows a bit of variation in network sizes within each platform.
+
+To find whether the differences in network sizes were statistically significant, I conducted a Kruskal-Wallis test. This test compares the distributions of network sizes.
+
+
+```{r}
+# Kruskal-Wallis test
+kruskal.test(Nodes ~ Platform, data = node_counts)
+```
+
+
+The Kruskal-Wallis test found a statistically significant difference in network size across the three platforms. At least one platform has a different distribution of network sizes compared to the others.
+
+
+```{r}
+# Dunn's post-hoc test
+kwAllPairsDunnTest(
+  Nodes ~ Platform,
+  data = node_counts,
+  p.adjust.method = "bonferroni"
+)
+```
+
+
+The test found significant differences in network size between Facebook and Twitter, as well as Google+ and Twitter. There was no statistically significant difference between Facebook and Google+. Twitter networks are significantly smaller than those of the other two platforms, while Facebook and Google+ do not differ significantly from one another.
+
+## Network Density Analysis
+
+Comparing network density across platforms helps determine which social networks tend to have more interconnected members.
+
+
+```{r density-data}
+# Combine network densities
+density_data <- data.frame(
+  Platform = c(
+    rep("Facebook", length(facebook_densities)),
+    rep("Twitter", length(twitter_densities)),
+    rep("Google+", length(gplus_densities))
+  ),
+  Density = c(
+    facebook_densities,
+    twitter_densities,
+    gplus_densities
+  )
+)
+
+
+density_data$Platform <- as.factor(density_data$Platform)
+
+# Summarize density
+by(density_data$Density, density_data$Platform, summary)
+```
+
+
+A boxplot was created to compare network density across the three platforms. It displays the median, spread, and potential outliers, allowing differences in interconnectedness to be examined visually.
+
+
+```{r density-boxplot}
+boxplot(
+  Density ~ Platform,
+  data = density_data,
+  main = "Ego Network Density by Platform",
+  xlab = "Social Platform",
+  ylab = "Network Density",
+  col = c("blue", "red", "yellow")
+)
+```
+
+
+To find whether network density is significantly different across the three platforms, I conducted a Kruskal-Wallis test. This test compares the distributions of network density.
+
+
+```{r density-test}
+# Kruskal-Wallis test for network density
+kruskal.test(Density ~ Platform, data = density_data)
+```
+
+
+The Kruskal-Wallis test found a statistically significant difference in network density. This suggests that at least one platform has a different distribution of network density compared to the others.
+
+
+```{r}
+# Dunn's post-hoc test
+kwAllPairsDunnTest(
+  Density ~ Platform,
+  data = density_data,
+  p.adjust.method = "bonferroni"
+)
+```
+
+
+The Dunn's post-hoc test found significant differences in network density between Twitter and both Facebook and Google+. However, there was no significant difference between Facebook and Google+. This suggests that Twitter networks have a different density distribution compared to the other two platforms, while Facebook and Google+ are statistically similar.
+
+## Relationship Between Size and Density
+
+I used Spearman's rank correlation to examine whether larger ego networks tend to have lower density. Spearman's correlation measures the strength and direction of a relationship between two variables.
+
+
+```{r}
+# Spearman correlation
+cor.test(
+  network_data$Nodes[network_data$Platform == "Facebook"],
+  network_data$Density[network_data$Platform == "Facebook"],
+  method = "spearman",
+  exact = FALSE
+)
+
+cor.test(
+  network_data$Nodes[network_data$Platform == "Twitter"],
+  network_data$Density[network_data$Platform == "Twitter"],
+  method = "spearman",
+  exact = FALSE
+)
+
+cor.test(
+  network_data$Nodes[network_data$Platform == "Google+"],
+  network_data$Density[network_data$Platform == "Google+"],
+  method = "spearman",
+  exact = FALSE
+)
+```
+
+
+```{r}
+plot(
+  Density ~ Nodes,
+  data = network_data,
+  main = "Network Size vs. Density",
+  xlab = "Network Size (Nodes)",
+  ylab = "Network Density",
+  col = as.factor(network_data$Platform),
+  pch = 19
+)
+
+legend(
+  "topright",
+  legend = levels(as.factor(network_data$Platform)),
+  col = 1:3,
+  pch = 19
+)
+```
+
+
+The Spearman correlation tests found significant negative relationships between network size and density across all three platforms. Facebook had the strongest negative correlation, followed by Google+ and then Twitter. As ego networks become larger, their density tends to decrease. This relationship was strongest for Facebook and weakest for Twitter. Interconnectedness may be related differently across platforms.
+
+
+# Network Visualization
+
+These visualizations show ego networks from each social media platform. The ego node is highlighted in orange, while the alters are shown in blue. All networks are treated as undirected for the purpose of the analysis.
+
+
+### Facebook
+
+![](facebook_network.png)
+
+### Twitter
+
+![](twitter_network.png)
+
+### Google+
+
+![](gplus_network.png)
+
+
+# Conclusion
+
+This analysis found differences in ego network structure across Facebook, Twitter, and Google+. Twitter networks had the highest average density, while Facebook and Google+ had lower average densities. Statistical testing showed that Twitter's density distribution differed significantly from both Facebook and Google+, while Facebook and Google+ were not significantly different. Network size also differed across platforms, with Twitter generally having smaller ego networks than Facebook and Google+.
+
+The Spearman correlation analysis found a significant negative relationship between network size and density on all three platforms. Larger ego networks tend to have a lower proportion of possible connections actually present. These findings show that social network structure differs across platforms.
+
+
+**Facebook networks** have an average size of 409.9 nodes and a mean density of 0.1044. The Facebook visualization shows a central ego node connected to several alters, with connections going outward in a circular shape. It shows how one person's connections spread throughout the network, but the density results show that very few of those people are also connected to each other.
+
+**Twitter networks** are the smallest on average with 132.76 nodes but have the highest mean density at 0.2216. This tells us that a larger proportion of possible connections are made among members. The Twitter visualization appears to be a bit more compact and interconnected, with overlapping connections. This visual makes sense with Twitter's higher average density. Its smaller networks have more interconnected members.
+
+**Google+ networks** are much larger, averaging 1,918.21 nodes with a mean density of 0.1142. That is slightly higher than Facebook but much lower than Twitter. The Google+ visual has a very obvious triangle setup, with three visible clusters dominating.
+
+These comparisons are based on 10 Facebook networks, 973 Twitter networks, and 131 Google+ networks, respectively.
